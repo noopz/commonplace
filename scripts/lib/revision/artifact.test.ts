@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, writeFileSync } from "fs";
 import { join } from "path";
 import { tmpdir } from "os";
-import { sourceRefs } from "./artifact.ts";
+import { ownRecord, sourceRefs } from "./artifact.ts";
 
 function vault(): string {
   const v = mkdtempSync(join(tmpdir(), "cp-art-"));
@@ -41,4 +41,17 @@ test("sourceRefs resolves a raw/ link from the note's own folder, however deep",
   const refs = sourceRefs(v, "**Original:** ![[raw/Delta Notes.md]]", "Shelf/Inner/Delta.md");
   assert.deepEqual(refs.map((r) => r.ref.slice(v.length + 1)), ["Shelf/Inner/raw/Delta Notes.md"]);
   assert.deepEqual(sourceRefs(v, "**Original:** ![[raw/Delta Notes.md]]"), [], "without the note's folder it is not found");
+});
+
+test("ownRecord: a note naming no source is its own record; a source note or one naming a source is not", () => {
+  const v = vault();
+  const own = ownRecord(v, "---\nstatus: draft\n---\n# Plan\n\nThe Acme widget has three gears.\n", "Projects/Plan.md");
+  assert.ok(own);
+  assert.equal(own.own, true);
+  assert.equal(own.ref, "note:Projects/Plan.md");
+  assert.match(own.text, /three gears/);
+  assert.equal(ownRecord(v, "---\ntype: source\n---\nAn extract whose link was lost.\n", "Notes/A.md"), null);
+  assert.equal(ownRecord(v, "**URL:** https://example.com/acme\n\nA summary.\n", "Notes/B.md"), null);
+  assert.equal(ownRecord(v, "Read ![[raw/Alpha Report.pdf]]\n", "Notes/C.md"), null);
+  assert.equal(ownRecord(v, "---\nstatus: draft\n---\n", "Notes/D.md"), null);
 });

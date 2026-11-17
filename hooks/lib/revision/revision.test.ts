@@ -7,7 +7,7 @@ import assert from "node:assert/strict";
 import { parseFrontmatter } from "../index/yaml.ts";
 import { edgeKey, fmEdges, locateClaim, statusLine } from "./edges.ts";
 import { EMPTY_PROJECTION, statusesFor, type Projection } from "./projection.ts";
-import { claimExcerpt, parseDetect, parsePropose, parseReview, parseVerify, parseEscalate, parseWording, parseWordingCheck } from "./review.ts";
+import { claimExcerpt, parseDetect, parsePropose, parseReview, parseVerify, parseEscalate, parseWording, parseWordingCheck, verifyPrompt, escalatePrompt, OWN_RECORD } from "./review.ts";
 import { runCapture, runTrigger, type NoteInfo, type TriggerPorts } from "./trigger.ts";
 import { runSteps, type RunnerPorts } from "./runner.ts";
 
@@ -308,4 +308,23 @@ test("capture: a read capture is detected against its pool and proposed as captu
   const again = await runCapture(over.ports, { capture: { hash: "abc", pool: ["Old.md"], pairs: [{ written: "capture:abc", old: "Old.md", why: "later figure" }] } });
   assert.equal(again.proposed, 1);
   assert.deepEqual(over.calls.models, ["sonnet"], "proposed without detecting again");
+});
+
+test("runner: a note that is its own record reaches the verifier labelled as the original, and escalation is not told its source is unreachable", async () => {
+  const prompts: string[] = [];
+  const { ports, recorded } = runnerFake(
+    [
+      { proposal: "p1", stage: "verify", ...side, decision: "correction", olderArtifact: { hash: "h1", passages: [{ locator: "chars 0-9", text: "three gears" }], own: true }, newerArtifact: null },
+      { proposal: "p1", stage: "escalate", ...side, olderText: "o", newerText: "n", olderSource: { hash: "h1", text: "o", own: true }, newerSource: null },
+    ],
+    ['{"result":"confirmed","reason":"r"}', '{"outcome":"no relation","grounded":true,"quotes_old":[],"quotes_new":[]}'],
+  );
+  const complete = ports.complete;
+  ports.complete = async (req) => (prompts.push(req.prompt), complete(req));
+  await runSteps(ports);
+  assert.match(prompts[0], /\[\[Old\]\] itself: its owner's own record/);
+  assert.ok(prompts[1].includes(OWN_RECORD) && !prompts[1].includes("SOURCE behind [[Old]]:\n(unreachable)"));
+  assert.equal(recorded.filter((r) => r.args[0] === "record")[0].body?.result, "confirmed");
+  assert.match(verifyPrompt({ claim: "c", decision: "d", older: { title: "A", passages: [] }, newer: { title: "B", passages: [] } }), /SOURCE \(behind \[\[A\]\]\)/);
+  assert.match(escalatePrompt({ claim: "c", older: { title: "A", text: "", source: "" }, newer: { title: "B", text: "", source: "" } }), /\(unreachable\)/);
 });

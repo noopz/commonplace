@@ -26,6 +26,7 @@ import {
   WORDING_CHECK_SYSTEM,
   wordingCheckPrompt,
   parseWordingCheck,
+  OWN_RECORD,
   type ReviewVerdict,
 } from "./review.ts";
 
@@ -53,10 +54,10 @@ type Packet = {
   newerText?: string;
   oldFirst?: boolean;
   decision?: string;
-  olderArtifact?: { hash: string; passages: Array<{ locator: string; text: string }> } | null;
-  newerArtifact?: { hash: string; passages: Array<{ locator: string; text: string }> } | null;
-  olderSource?: { hash: string; text: string } | null;
-  newerSource?: { hash: string; text: string } | null;
+  olderArtifact?: { hash: string; passages: Array<{ locator: string; text: string }>; own?: true } | null;
+  newerArtifact?: { hash: string; passages: Array<{ locator: string; text: string }>; own?: true } | null;
+  olderSource?: { hash: string; text: string; own?: true } | null;
+  newerSource?: { hash: string; text: string; own?: true } | null;
   confirmed?: string;
   draft?: string;
   rationale?: string;
@@ -112,8 +113,8 @@ export async function runSteps(ports: RunnerPorts, max = STEPS_PER_RUN): Promise
         prompt: verifyPrompt({
           claim: p.claim,
           decision: p.decision ?? "",
-          older: { title: p.older.title, passages: p.olderArtifact?.passages ?? [] },
-          newer: { title: p.newer.title, passages: p.newerArtifact?.passages ?? [] },
+          older: { title: p.older.title, passages: p.olderArtifact?.passages ?? [], own: p.olderArtifact?.own },
+          newer: { title: p.newer.title, passages: p.newerArtifact?.passages ?? [], own: p.newerArtifact?.own },
         }),
         maxTokens: 400,
       });
@@ -136,8 +137,8 @@ export async function runSteps(ports: RunnerPorts, max = STEPS_PER_RUN): Promise
         system: ESCALATE_SYSTEM,
         prompt: escalatePrompt({
           claim: p.claim,
-          older: { title: p.older.title, text: p.olderText ?? "", source: p.olderSource?.text ?? "" },
-          newer: { title: p.newer.title, text: p.newerText ?? "", source: p.newerSource?.text ?? "" },
+          older: { title: p.older.title, text: p.olderText ?? "", source: p.olderSource?.own ? OWN_RECORD : p.olderSource?.text ?? "" },
+          newer: { title: p.newer.title, text: p.newerText ?? "", source: p.newerSource?.own ? OWN_RECORD : p.newerSource?.text ?? "" },
         }),
         maxTokens: 1200,
       });

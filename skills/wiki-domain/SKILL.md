@@ -14,7 +14,7 @@ Every source note lives in a domain directory. Domain is inferred from the file 
 **Linking rules:**
 - **Public** domains can share concepts freely with all other public domains
 - **Private** domains are isolated — no cross-linking outside the domain
-- **linkGroup** overrides isolation: domains sharing a `linkGroup` can cross-link bidirectionally, regardless of scope. Use this for related private domains (e.g., worldbuilding subdomains that should see each other's concepts)
+- **linkGroup** overrides isolation: domains sharing a `linkGroup` can cross-link bidirectionally, regardless of scope. Use this for related private domains (e.g., one project's subdomains that should see each other's concepts)
 - A **public** domain in a linkGroup bridges the group to the outside — it can link globally AND within its group
 
 Notes can override their domain's scope with `scope: private` in frontmatter (e.g., a sensitive note in a public domain).

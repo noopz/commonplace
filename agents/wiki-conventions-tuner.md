@@ -67,7 +67,7 @@ How to decide: read the first 200-400 chars of 3-5 sample notes. Ask:
 Whether notes in this genre must cite an external source.
 
 - **required** — note must have an `arxiv-id`, `doi`, or `url` frontmatter field, OR a `## Source` section, OR a reference into `raw/`. Use for genres where the note describes someone else's work (research papers, article ingestions, news summaries).
-- **skip** — the user is the source. Use for personal projects, blog posts, worldbuilding, explorations.
+- **skip** — the user is the source. Use for personal projects, blog posts, journals, explorations.
 
 How to decide: are the sample notes summaries of *other people's* artifacts, or are they the user's own creation? Check for arxiv/doi/url fields in frontmatter, "Authors:" lines in the body, references to `raw/`.
 

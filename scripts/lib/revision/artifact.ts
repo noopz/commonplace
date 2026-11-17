@@ -21,7 +21,31 @@ import { tmpdir } from "os";
 import { parseFrontmatter } from "../../../hooks/lib/index/yaml.ts";
 
 export type ArtifactRef = { kind: "file" | "url"; ref: string };
-export type Artifact = { ref: string; hash: string; text: string; fetchedAt: string; pages?: number[]; /** Where a fetch ended up, after redirects. */ url?: string };
+export type Artifact = {
+  ref: string;
+  hash: string;
+  text: string;
+  fetchedAt: string;
+  pages?: number[];
+  /** Where a fetch ended up, after redirects. */
+  url?: string;
+  /** The note is its own record: the owner's writing, with no outside source behind it. */
+  own?: true;
+};
+
+/**
+ * A note that names no source and is not `type: source` is not an extract of
+ * anything: it is the owner's own record (a design note, a decision, a log),
+ * so its text is the original the verifier checks. A source note whose source
+ * is missing or unreachable gets none: an extract cannot vouch for itself.
+ */
+export function ownRecord(vault: string, noteText: string, noteRel: string): Artifact | null {
+  const { data, body } = parseFrontmatter(noteText);
+  if (String(data.type ?? "") === "source" || sourceRefs(vault, noteText, noteRel).length) return null;
+  const text = body.trim();
+  if (!text) return null;
+  return { ref: `note:${noteRel}`, hash: `sha256:${sha(text).slice(0, 32)}`, text, fetchedAt: new Date().toISOString(), own: true };
+}
 export type Passage = { locator: string; text: string };
 
 const LABELLED = /\*\*(?:URL|Source|Link|Links|Paper|arXiv|Webpage|Doc|PDF):?\*\*:?\s*(\S+)/gi;

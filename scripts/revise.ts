@@ -41,7 +41,7 @@ import {
   writeProjections,
   type Ctx,
 } from "./lib/revision/engine.ts";
-import { loadArtifact, passages, sourceRefs, type Artifact } from "./lib/revision/artifact.ts";
+import { loadArtifact, ownRecord, passages, sourceRefs, type Artifact } from "./lib/revision/artifact.ts";
 import { openShardsFromEnv } from "./lib/revision/vault-index.ts";
 import { enqueue, claim, finish, fail } from "./lib/revision/jobs.ts";
 import { captureFraming } from "../hooks/lib/revision/capture-gate.ts";
@@ -112,11 +112,33 @@ const rawText = (rel: string) => {
 };
 
 async function artifactOf(rel: string): Promise<Artifact | null> {
-  for (const r of sourceRefs(vault, rawText(rel), rel)) {
+  const text = rawText(rel);
+  for (const r of sourceRefs(vault, text, rel)) {
     const a = await loadArtifact(vault, r, { offline: values.offline });
     if (a) return a;
   }
-  return null;
+  return ownRecord(vault, text, rel);
+}
+
+/**
+ * Cases closed only because neither note's source could be read (the verifier
+ * never ran: `model: "none"`), retried once where a note now counts as its own
+ * record (`ownRecord`): the same propose under a new id. A later case on the
+ * same identity means it was retried already.
+ */
+function reopenUnreachable(): number {
+  const all = [...state(ctx).proposals.values()];
+  const own = (rel: string) => ownRecord(vault, rawText(rel), rel) !== null;
+  let n = 0;
+  for (const p of all) {
+    if (p.status !== "pending" || p.propose.capture || !p.verifies.some((v) => v.model === "none")) continue;
+    if (all.some((q) => q.identity === p.identity && q.propose.at > p.propose.at)) continue;
+    if (!own(p.propose.old.rel) && !own(p.propose.new.rel)) continue;
+    const { id: _id, at: _at, actor: _actor, ...body } = p.propose;
+    append(vault, p.shard, actor, body);
+    n++;
+  }
+  return n;
 }
 
 /**
@@ -171,6 +193,7 @@ function nextProposal(): ProposalState | null {
 switch (sub) {
   case "ensure": {
     const rec = recover(ctx);
+    const reopened = reopenUnreachable();
     const en = await ensureEnabled(ctx);
     const red = state(ctx);
     const work = [...red.proposals.values()].filter((p) => STAGES.has(p.status)).length;
@@ -182,7 +205,7 @@ switch (sub) {
     for (const p of all.proposals.values()) if (p.propose.capture && STAGES.has(p.status)) keep.add(p.propose.capture.hash);
     for (const j of all.jobs.values()) if (j.queued.capture && j.status !== "done" && j.status !== "abandoned") keep.add(j.queued.capture.hash);
     pruneCaptures(ctx.vault, keep);
-    print({ ...en, recovered: rec, paused: red.paused, work, jobs, scopes: Object.fromEntries([...red.scopes].map(([s, v]) => [s === MAIN ? "main" : "private", v.mode])) });
+    print({ ...en, recovered: rec, ...(reopened ? { reopened } : {}), paused: red.paused, work, jobs, scopes: Object.fromEntries([...red.scopes].map(([s, v]) => [s === MAIN ? "main" : "private", v.mode])) });
     break;
   }
 
@@ -227,16 +250,16 @@ switch (sub) {
         print({
           ...base,
           decision: d ? describeDecision(d) : "",
-          olderArtifact: oa ? { hash: oa.hash, passages: passages(oa, query) } : null,
-          newerArtifact: na ? { hash: na.hash, passages: passages(na, nquery) } : null,
+          olderArtifact: oa ? { hash: oa.hash, passages: passages(oa, query), ...(oa.own ? { own: true } : {}) } : null,
+          newerArtifact: na ? { hash: na.hash, passages: passages(na, nquery), ...(na.own ? { own: true } : {}) } : null,
         });
       } else {
         print({
           ...base,
           olderText: noteText(old.rel),
           newerText: newerText(),
-          olderSource: oa ? { hash: oa.hash, text: oa.text.slice(0, 60_000) } : null,
-          newerSource: na ? { hash: na.hash, text: na.text.slice(0, 60_000) } : null,
+          olderSource: oa ? { hash: oa.hash, text: oa.text.slice(0, 60_000), ...(oa.own ? { own: true } : {}) } : null,
+          newerSource: na ? { hash: na.hash, text: na.text.slice(0, 60_000), ...(na.own ? { own: true } : {}) } : null,
         });
       }
     } else if (p.status === "because") {

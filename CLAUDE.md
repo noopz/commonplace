@@ -527,7 +527,13 @@ the **summary** (concepts and MOCs, revised with receipts).
   source is a link into any `raw/` folder (`![[raw/…]]`, `[[Meta/raw/…]]`), an
   `**Original PDF:**` line (a bare file name is looked up in the `raw/`
   folders), or a labelled URL. Sources behind a login cannot be fetched, so
-  wiki-ingest snapshots them to `raw/` at capture.
+  wiki-ingest snapshots them to `raw/` at capture. A note that names no source
+  and is not `type: source` is the owner's own record (a design note, a
+  decision), so its own text is what verify checks (`ownRecord`, labelled as
+  the original in the prompt); a source note whose source is missing or
+  unreachable still abstains, since an extract cannot vouch for itself. `revise
+  ensure` retries, once, each case that was left pending only because neither
+  source could be read (`reopened`).
 - **Pinned branch**: the branch a vault is on when the session starts is the
   only one it commits to (`session.start` pins every registered vault; the
   pins sit in `$.store` under the session id, so a reload keeps them). `COMMONPLACE_PIN` rides on every CLI the module runs

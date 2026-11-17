@@ -190,18 +190,23 @@ export const VERIFY_SYSTEM =
   "You check a knowledge-base decision against the ORIGINAL SOURCES, not against anyone's summary. You get passages retrieved " +
   "from the source behind each note. Confirm only if the passages themselves show BOTH that the earlier source says what the claim " +
   "says (the note did not misread it) AND that the later source establishes the decision's reason. If a passage contradicts either, " +
-  'answer refuted. If the passages are not enough to tell, answer abstain. Reply with JSON only: {"result":"confirmed"|"refuted"|"abstain","reason":"<one sentence>"}';
+  "answer refuted. If the passages are not enough to tell, answer abstain. A side marked as its owner's own record has no source behind it: " +
+  "its text is the original, so check the claim and the reason against it directly. " +
+  'Reply with JSON only: {"result":"confirmed"|"refuted"|"abstain","reason":"<one sentence>"}';
+
+/** What stands in for a source when the note is its owner's own record (artifact.ts ownRecord). */
+export const OWN_RECORD = "(none: the note above is its owner's own record, the original itself)";
 
 export type VerifyPacket = {
   claim: string;
   decision: string;
-  older: { title: string; passages: Array<{ locator: string; text: string }> };
-  newer: { title: string; passages: Array<{ locator: string; text: string }> };
+  older: { title: string; passages: Array<{ locator: string; text: string }>; own?: true };
+  newer: { title: string; passages: Array<{ locator: string; text: string }>; own?: true };
 };
 
 export function verifyPrompt(p: VerifyPacket): string {
   const show = (side: VerifyPacket["older"], label: string) => [
-    `${label} SOURCE (behind [[${side.title}]]):`,
+    side.own ? `${label} SOURCE ([[${side.title}]] itself: its owner's own record, with no outside source behind it):` : `${label} SOURCE (behind [[${side.title}]]):`,
     ...(side.passages.length ? side.passages.map((x) => `[${x.locator}]\n${x.text}`) : ["(no passages could be retrieved)"]),
   ];
   return [`CLAIM (from [[${p.older.title}]]): "${p.claim}"`, `DECISION: ${p.decision}`, "", ...show(p.older, "EARLIER"), "", ...show(p.newer, "LATER")].join("\n");
