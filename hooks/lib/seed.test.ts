@@ -352,3 +352,13 @@ test("connectionBlock puts status before the judge's sentence and names the path
   assert.ok(b.includes("Path: Concepts/Alpha Method.md."));
   assert.equal(lines.at(-1), "</commonplace-connection>");
 });
+
+test("renderConnection clips a long reason at a word and appends the status tag", () => {
+  const long = "covers the same Gamma rollout in detail, ".repeat(6).trim();
+  const line = renderConnection("Alpha Method", long, "⚠ 2 claims contested");
+  const why = line.slice(line.indexOf("— ") + 2, line.indexOf(" · ⚠"));
+  assert.ok(why.endsWith("…"));
+  assert.ok(why.length <= 121);
+  assert.ok(line.endsWith(" · ⚠ 2 claims contested"));
+  assert.ok(!line.includes("\n"));
+});

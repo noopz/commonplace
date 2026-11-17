@@ -44,7 +44,7 @@
 import { atom, read, update } from "claude-code";
 import type { Register, EngineInterface, ToolCallInput } from "claude-code";
 import type { CommonplaceBand, Commonplace, CommonplaceIndexStatus } from "../types/index.js";
-import { parseJsonl, stripFrontmatter, connectionBlock } from "./lib/seed.ts";
+import { parseJsonl, stripFrontmatter, connectionBlock, renderConnection } from "./lib/seed.ts";
 import { runConnectionPass, type CompletionRequest } from "./lib/pipeline.ts";
 import { statusLine, type Status } from "./lib/status.ts";
 import { buildVaultBlock, mergeBlocks } from "./lib/context.ts";
@@ -80,6 +80,7 @@ import {
   type LineageRow,
   unreadContext,
   statusOnly,
+  statusTag,
 } from "./lib/tools/format.ts";
 import * as noun from "./lib/core/noun.ts";
 import { connectPool } from "./lib/core/connect.ts";
@@ -4097,11 +4098,16 @@ export const register: Register = (on, options) => {
     if (!surfaced) return base;
     // A connection to a corrected or bounded claim says so up front.
     let status: string[] = [];
+    let tag = "";
     try {
       const idx = await getIndex($, vp, (await pickVault($))?.domains ?? {});
       const id = idx.view?.idOfRel(surfaced.path);
       const card = id === undefined ? undefined : (await idx.cards([id])).get(id);
-      if (card) status = statusOnly(await noun.withRevisions(noun.toCard(card, { vaultId: "", index: idx }), { index: idx }));
+      if (card) {
+        const full = await noun.withRevisions(noun.toCard(card, { vaultId: "", index: idx }), { index: idx });
+        status = statusOnly(full);
+        tag = statusTag(full);
+      }
     } catch {}
     // The line under the answer is the person's; this is the model's. A
     // rewrite never enters the transcript, so without the append the note
@@ -4116,6 +4122,8 @@ export const register: Register = (on, options) => {
     } catch {}
     // Keep the engine's `usage` beside the replaced text: a hook that drops
     // it hides the turn's cost from every hook above.
-    return { ...base, text: status.length ? `${surfaced.text}\n${status.join("\n")}` : surfaced.text };
+    // The person's line stays one line: a clipped reason and a status tag. The
+    // full status lines went to the model in the block above.
+    return { ...base, text: renderConnection(surfaced.title, surfaced.why, tag) };
   });
 };

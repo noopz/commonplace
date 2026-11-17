@@ -203,8 +203,17 @@ export function connectionBlock(p: { title: string; why: string; path: string; s
     .join("\n");
 }
 
+/** Longest reason shown under an answer; the model gets the whole one. */
+export const LINE_WHY_MAX = 120;
+
 /** The rendered line. Deliberately one line and visually quiet. */
-export function renderConnection(label: string, verdict: string): string {
-  return `⟡ vault · [[${label}]] — ${verdict}`;
+export function renderConnection(label: string, verdict: string, tag = ""): string {
+  let why = verdict.replace(/\s+/g, " ").trim();
+  if (why.length > LINE_WHY_MAX) {
+    const cut = why.slice(0, LINE_WHY_MAX);
+    const sp = cut.lastIndexOf(" ");
+    why = `${(sp > LINE_WHY_MAX / 2 ? cut.slice(0, sp) : cut).replace(/[\s,;:.—-]+$/, "")}…`;
+  }
+  return `⟡ vault · [[${label}]] — ${why}${tag ? ` · ${tag}` : ""}`;
 }
 

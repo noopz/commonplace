@@ -53,6 +53,30 @@ export function timeLines(c: CommonplaceCard): string[] {
 /** Status lines only (no clock), for one-line surfaces. */
 export const statusOnly = (c: CommonplaceCard): string[] => timeLines({ ...c, published: undefined, added: undefined });
 
+/**
+ * The status as a few words for the PERSON's line under an answer
+ * ("⚠ 2 claims contested"). The full lines — claim, reason, advice — go to the
+ * model in the connection block; repeated under the answer they made a wall of
+ * text nobody read. Empty when the note carries no status.
+ */
+export function statusTag(c: CommonplaceCard): string {
+  const counts = new Map<string, number>();
+  const bump = (k: string) => counts.set(k, (counts.get(k) ?? 0) + 1);
+  if (c.revisions?.length) {
+    for (const r of c.revisions) {
+      if (r.relation === "supersedes") bump(!r.claim ? "superseded" : r.kind === "world-change" ? "changed" : "corrected");
+      else bump(r.relation === "bounds" ? "bounded" : r.relation === "contests" ? "contested" : "unsupported");
+    }
+  } else {
+    if (c.supersededBy?.length) counts.set("superseded", 0);
+    if (c.contestedBy?.length) counts.set("contested", 0);
+  }
+  const parts = [...counts].map(([word, n]) => (word === "superseded" || n === 0 ? word : `${n} claim${n === 1 ? "" : "s"} ${word}`));
+  if (c.noteStatus) parts.push(c.noteStatus);
+  if (c.mayRelyOnDisplaced?.length) parts.push("may rely on a displaced claim");
+  return parts.length ? `⚠ ${parts.join(", ")}` : "";
+}
+
 function whyLine(l: CommonplaceLink, direction: "out" | "in"): string {
   const count = l.kind === "body" && l.weight > 1 ? ` ×${Math.round(l.weight)}` : "";
   const where = l.heading ? `${l.heading}: ` : "";
