@@ -121,3 +121,70 @@ test("interpreter heredocs are judged as code: comments are not scans, named sea
   // A shell heredoc keeps shell judging: a bare /** there is still a scan of /.
   assert.deepEqual(check("Bash", { command: ["bash <<'EOF'", "ls /**", "EOF"].join("\n") }), { deny: SEALED_DENY });
 });
+
+const denied = { deny: SEALED_DENY };
+const EX = `${V}/04 - Explorations`;
+
+test("cd moves where later paths resolve: into a sealed folder's parent, or out of the vault", () => {
+  const sh = (command: string, cwd = V) => check("Bash", { command }, cwd);
+  // Out of the vault: the scan is of the other repo.
+  assert.equal(sh("cd /repos/app; grep -rn foo hooks"), null);
+  assert.equal(sh("cd /repos/app && ls -R ."), null);
+  assert.equal(sh("cd /repos/app\ngrep -rn foo\nfind ."), null);
+  // Toward a sealed folder, in one step or several.
+  assert.deepEqual(sh('cd "04 - Explorations" && cat Gamma/a.md'), denied);
+  assert.deepEqual(sh(`cd "${EX}"; cat ./Gamma/a.md`, "/repos/app"), denied);
+  assert.deepEqual(sh(`cd "${EX}"\ncat Gamma/a.md`, "/repos/app"), denied);
+  assert.deepEqual(sh('cd "04 - Explorations" && cd Gamma && cat a.md'), denied, "a bare folder name is a cd target");
+  assert.deepEqual(sh(`cd ${V} && grep -rn x`, "/repos/app"), denied, "a scan of the new directory");
+  assert.deepEqual(sh(`if cd "${EX}"; then cat Gamma/a.md; fi`, "/repos/app"), denied);
+  assert.deepEqual(sh(`{ cd "${EX}"; cat Gamma/a.md; }`, "/repos/app"), denied);
+  assert.deepEqual(sh(`pushd "${EX}" >/dev/null && cat Gamma/a.md`, "/repos/app"), denied);
+  assert.equal(sh('cd "02 - Research/Alpha" && grep -rn x .'), null, "a public folder stays scannable");
+});
+
+test("cd: subshells, going back, home, and targets that cannot be read", () => {
+  const sh = (command: string, cwd = V) => check("Bash", { command }, cwd);
+  assert.deepEqual(sh("(cd /repos/app && ls); grep -rn x"), denied, "a subshell's cd ends with it");
+  assert.equal(sh("(cd /repos/app && grep -rn x)"), null);
+  assert.deepEqual(sh("cd /repos/app && cd - && grep -rn x"), denied);
+  assert.deepEqual(sh("pushd /repos/app; popd; grep -rn x"), denied);
+  assert.equal(sh("cd && grep -rn x src"), null, "home holds no vault here");
+  assert.deepEqual(sh('cd "$SOMEWHERE" && grep -rn x'), denied, "unknown target: judged where it was");
+  assert.deepEqual(sh("cd -- /repos/app/.. && cat ../vaults/acme/.wiki/sealed/names.json"), denied);
+});
+
+test("a cd to a directory that is not there may leave the shell where it was", () => {
+  const missing = new Set(["/repos/gone"]);
+  const sh = (command: string) => checkSealedAccess("Bash", { command }, roots, V, "/home/u", missing);
+  assert.deepEqual(sh("cd /repos/gone; grep -rn x"), denied);
+  assert.deepEqual(sh("cd /repos/gone || grep -rn x"), denied);
+  assert.deepEqual(sh("cd /repos/gone 2>/dev/null; grep -rn x"), denied);
+  assert.equal(sh("mkdir -p /repos/gone && cd /repos/gone && grep -rn x"), null, "&& runs only if the cd worked");
+  assert.equal(sh("cd /repos/app || exit 1; grep -rn x"), null, "a directory that is there");
+});
+
+test("a sealed file behind a redirect, and a recursive copy naming the folder bare", () => {
+  assert.deepEqual(check("Bash", { command: `cat < "${GAMMA}/a.md"` }), denied);
+  assert.deepEqual(check("Bash", { command: `echo x > "${GAMMA}/a.md"` }), denied);
+  assert.deepEqual(check("Bash", { command: "cp -R Gamma /tmp/out" }, EX), denied);
+  assert.equal(check("Bash", { command: "make 2>&1 > /tmp/log" }, V), null);
+});
+
+test("lines are separate commands; a continued line is one", () => {
+  assert.deepEqual(check("Bash", { command: "echo hi\ngrep -rn x" }, V), denied);
+  assert.equal(check("Bash", { command: `grep -rn x \\\n  "${V}/02 - Research/Alpha"` }, V), null);
+});
+
+test("a quoted glob character is text, not a scan; an unquoted or re-run one still is", () => {
+  const sh = (command: string, cwd = EX) => check("Bash", { command }, cwd);
+  assert.equal(sh(`echo '{"modules":["./register.ts"]}'`), null);
+  assert.equal(sh(`grep -o "id: [A-Za-z0-9/_-]*" /tmp/probe.out`), null);
+  assert.equal(sh(`sed -i '' 's|a/b*|c|' /tmp/x`), null);
+  assert.deepEqual(sh("cat ./*/a.md"), denied);
+  assert.deepEqual(sh(`cat "${EX}"/*/a.md`, "/repos/app"), denied, "quoted folder, live glob");
+  assert.deepEqual(sh(`cat "${GAMMA}/[a].md"`, "/repos/app"), denied, "still a path under the sealed folder");
+  assert.deepEqual(sh(`eval cat './*/a.md'`), denied);
+  assert.deepEqual(sh(`cat < "${GAMMA}/[a].md"`, "/repos/app"), denied);
+  assert.equal(sh(`cd "/repos/app[1]" && grep -rn x`), null);
+});

@@ -6,7 +6,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   shardOfDomain, shardOfNote, isVisible, openFromStartCwd, resolveOpenRef,
-  proposeFromPrompt, sealedRoots, protectedRoots, listableDomains, type DomainMap,
+  proposeFromPrompt, sealedRoots, protectedRoots, listableDomains, privateGroups, type DomainMap,
 } from "./scope.ts";
 
 const D: DomainMap = {
@@ -96,4 +96,17 @@ test("protected roots: ledgers, units and revision state are CLI-written only", 
 test("listable domains never include a sealed one", () => {
   assert.deepEqual(listableDomains(D, new Set()), ["alpha"]);
   assert.deepEqual(listableDomains(D, new Set(["g1"])), ["alpha", "delta", "gamma"]);
+});
+
+test("the vault pane groups private domains by what opens together", () => {
+  const domains = {
+    alpha: { path: "Research/Alpha", scope: "public" },
+    gamma: { path: "Research/Gamma", scope: "private" },
+    zeta: { path: "Side/Zeta", scope: "private", linkGroup: "side" },
+    epsilon: { path: "Side/Epsilon", scope: "private", linkGroup: "side" },
+  };
+  assert.deepEqual(privateGroups(domains, new Set(["side"])), [
+    { shard: "side", ids: ["epsilon", "zeta"], open: true },
+    { shard: "gamma", ids: ["gamma"], open: false },
+  ]);
 });

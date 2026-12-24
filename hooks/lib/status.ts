@@ -62,3 +62,12 @@ export function statusLine(
   if (s.lastOutcome) bits.push(`last: ${s.lastOutcome}`);
   return { text: `⟡ vault · ${bits.join(" · ")}`, color: "gray", dim: true };
 }
+
+/** How long before `now` an ISO time was, in the largest whole unit. */
+export function ago(iso: string, now: number): string {
+  const min = Math.floor((now - Date.parse(iso)) / 60_000);
+  if (Number.isNaN(min)) return "at an unknown time";
+  if (min < 1) return "just now";
+  const [n, unit] = min < 60 ? [min, "minute"] : min < 1440 ? [Math.floor(min / 60), "hour"] : [Math.floor(min / 1440), "day"];
+  return `${n} ${unit}${n === 1 ? "" : "s"} ago`;
+}

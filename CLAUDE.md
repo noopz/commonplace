@@ -89,7 +89,7 @@ a feature that needs a switch to be tolerable usually needs cutting instead.
   `linkGroup`, else the domain id; note-level privates → `loose`; folders that
   appear after the first v2 index → `quarantine`) is **sealed** unless opened
   by one of exactly two signals: the session starting inside its folder (or in its link group's own folder, when every domain there is in the group), or the
-  person typing `/vault open <domain>`. Scope truth lives in module memory only
+  person running `/vault open <domain>` (typed, or Open in the home pane). Scope truth lives in module memory only
   (`$.state.commonplace.scope` is a display mirror); `/clear`, a reload and a
   new session re-seal. A typed prompt naming a sealed domain gets a band
   *proposal*, never an unseal. The model cannot widen scope: the Bash guard
@@ -120,6 +120,13 @@ a feature that needs a switch to be tolerable usually needs cutting instead.
   domain is offered only while that domain is open (`skillGateShards`).
 - **`/vault`** — `status · list · use · open · close · reindex · skills ·
   domain · witness · later · revise · activity`, answered by `command.run`.
+  Bare, `list` and `status` open the **home pane** (`commonplace-home`): index
+  state, the registered vaults, private domains with Open / Close, and buttons
+  to the other panes. A press runs the same `runVaultCommand` a typed line
+  does (`homePress`), so the two cannot drift; the context an `open` gives the
+  model is appended, since a press has no transcript row to carry it. The pane
+  names sealed domains (only the person reads it), so the command's reply says
+  only that the pane is open. Where no pane is placed, the reply is the text.
 - **Prime** (`hooks/lib/core/prime.ts`, off by default): the sync lane in
   `prompt.submit` picks at most one strong, clearly-leading postings hit per
   segment with no model call; the async lane judges it with haiku and appends
@@ -210,7 +217,9 @@ no pipe and no `>`).
 `node -e`, denies manual `npx tsx scripts/*` (naming the right
 `commonplace <cmd>`), and denies scope escalation. The guard hook on the
 built-in file tools denies any path into a sealed folder or `.wiki/sealed`, a
-recursive scan rooted above one, and model writes into `.wiki/skills|agents`;
+recursive scan rooted above one, and model writes into `.wiki/skills|agents`
+(Bash paths resolve through the command's own `cd`/`pushd`/subshells, `Dirs` in
+`core/seal.ts`; a `cd` to a folder that does not exist is judged both ways; a quoted glob character is text, since the shell never expands it);
 it refuses private titles (and every title of an `isPrivate` vault) written
 into a code repo or another vault, and strips remote embeds from source notes
 on the way down. Both fail open — a thrown

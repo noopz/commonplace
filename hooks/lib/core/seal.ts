@@ -67,8 +67,20 @@ const isAncestorOf = (p: string, root: string) => p === root || root.startsWith(
 /** Path segments of `root` below its ancestor `p` (0 when equal). */
 const levelsBelow = (p: string, root: string) => (p === root ? 0 : root.slice(p === "/" ? 1 : p.length + 1).split("/").length);
 
+/**
+ * A quoted or escaped `*`, `?` or `[` is a literal the shell never expands: a
+ * regex or JSON argument (`echo '{"a":["./b"]}'`) read as a glob was denied as
+ * a scan of the cwd. `shellWords(…, true)` swaps them for private-use
+ * characters, which `hasGlob` does not match, and `unmark` puts them back.
+ */
+const GLOB_CHARS = "*?[";
+const MARKS = "\uE000\uE001\uE002";
+const markGlob = (ch: string) => MARKS[GLOB_CHARS.indexOf(ch)] ?? ch;
+const unmark = (w: string) => w.replace(/[\uE000-\uE002]/g, (ch) => GLOB_CHARS[MARKS.indexOf(ch)]);
+
 /** Shell-ish word split honouring single/double quotes and backslash escapes. */
-export function shellWords(cmd: string): string[] {
+export function shellWords(cmd: string, markQuoted = false): string[] {
+  const quoted = (ch: string) => (markQuoted ? markGlob(ch) : ch);
   const words: string[] = [];
   let cur = "";
   let quote: "'" | '"' | null = null;
@@ -77,17 +89,20 @@ export function shellWords(cmd: string): string[] {
     const ch = cmd[i];
     if (quote) {
       if (ch === quote) quote = null;
-      else if (ch === "\\" && quote === '"' && i + 1 < cmd.length) cur += cmd[++i];
-      else cur += ch;
+      else if (ch === "\\" && quote === '"' && i + 1 < cmd.length) cur += quoted(cmd[++i]);
+      else cur += quoted(ch);
       continue;
     }
     if (ch === "'" || ch === '"') { quote = ch; has = true; continue; }
-    if (ch === "\\" && i + 1 < cmd.length) { cur += cmd[++i]; has = true; continue; }
+    if (ch === "\\" && cmd[i + 1] === "\n") { i++; continue; }
+    if (ch === "\\" && i + 1 < cmd.length) { cur += quoted(cmd[++i]); has = true; continue; }
     if (/\s/.test(ch) || ch === ";" || ch === "|" || ch === "&" || ch === "(" || ch === ")" || ch === "<" || ch === ">") {
       if (has || cur) words.push(cur);
       cur = "";
       has = false;
-      if (!/\s/.test(ch)) words.push(ch);
+      // A newline ends a command as `;` does.
+      if (ch === "\n") words.push(";");
+      else if (!/\s/.test(ch)) words.push(ch);
       continue;
     }
     cur += ch;
@@ -167,7 +182,65 @@ const hasGlob = (w: string) => /[*?[]/.test(w);
  * of a sealed folder is denied too. `reach`: for a shell glob, how many
  * levels below `path` it can match (absent = unbounded).
  */
-type Candidate = { path: string; scan: boolean; write: boolean; reach?: number };
+type Candidate = { path: string; scan: boolean; write: boolean; reach?: number; cd?: true };
+
+/** Shell words that can stand before a command: `if cd x; then …`, `{ cd x; … }`. */
+const LEADERS = new Set(["{", "!", "if", "then", "elif", "else", "while", "until", "do", "time", "builtin", "command"]);
+
+/**
+ * Where a Bash command's relative paths resolve, followed through `cd`,
+ * `pushd` and `popd`. More than one directory only while a `cd` may have
+ * failed (`missing`), when every one is judged. A target that cannot be read
+ * (`cd "$X"`) leaves the directory as it was.
+ */
+class Dirs {
+  now: string[];
+  private prev: string[];
+  private stack: string[][] = [];
+  private subshells: { now: string[]; prev: string[]; stack: string[][] }[] = [];
+  /** Where the shell still is if the last `cd` failed; joined once a command can run after a failure. */
+  private failed: string[] = [];
+  private readonly home: string;
+  private readonly missing: ReadonlySet<string>;
+
+  constructor(cwd: string, home: string, missing: ReadonlySet<string>) {
+    this.now = [cwd];
+    this.prev = [cwd];
+    this.home = home;
+    this.missing = missing;
+  }
+
+  /** Apply one simple command; answers the directories it enters, or null when it is not a `cd`. */
+  enter(cmd: readonly string[]): string[] | null {
+    const at = cmd.findIndex((w) => !LEADERS.has(w));
+    const name = cmd[at];
+    if (name !== "cd" && name !== "pushd" && name !== "popd") return null;
+    const from = this.now;
+    if (name === "popd") {
+      this.now = this.stack.pop() ?? from;
+      this.prev = from;
+      return this.now;
+    }
+    const target = cmd.slice(at + 1).find((w) => w === "-" || !w.startsWith("-")) ?? (name === "cd" ? "~" : "-");
+    if (target !== "-" && /[$`*?[]/.test(target.replace(/^\$(?:HOME|\{HOME\})(?=\/|$)/, ""))) return [];
+    const to = target === "-" ? this.prev : from.map((d) => normalizePath(unmark(target), d, this.home));
+    if (name === "pushd") this.stack.push(from);
+    if (to.some((d) => this.missing.has(d))) this.failed = [...new Set([...this.failed, ...from])];
+    this.now = to;
+    this.prev = from;
+    return to;
+  }
+
+  /** An operator other than `&&`, which alone guarantees that the `cd` before it worked. */
+  after(op: string) {
+    if (op === "(") this.subshells.push({ now: this.now, prev: this.prev, stack: [...this.stack] });
+    else if (op === ")") Object.assign(this, this.subshells.pop() ?? {});
+    else if (this.failed.length) {
+      this.now = [...new Set([...this.now, ...this.failed])];
+      this.failed = [];
+    }
+  }
+}
 
 /** Paths a tool call would touch, and whether each is a recursive scan root. */
 export function candidatePaths(
@@ -175,6 +248,8 @@ export function candidatePaths(
   input: Record<string, unknown>,
   cwd: string,
   home = "",
+  /** Directories a `cd` in the command names that do not exist (see `cdTargets`). */
+  missing: ReadonlySet<string> = new Set(),
 ): Candidate[] {
   const norm = (p: string) => normalizePath(p, cwd, home);
   const str = (k: string) => (typeof input[k] === "string" ? (input[k] as string) : "");
@@ -205,11 +280,27 @@ export function candidatePaths(
         out.push({ path: norm(t), scan: false, write: false });
       }
     }
-    const words = shellWords(split.shell);
+    const words = shellWords(split.shell, true);
+    const dirs = new Dirs(normalizePath(cwd, "/"), home, missing);
+    const add = (p: string, rest: Omit<Candidate, "path" | "write">) => {
+      for (const d of dirs.now) out.push({ path: normalizePath(unmark(p), d, home), write: false, ...rest });
+    };
     // Judge each simple command (split on ; | & and parens) separately.
     let cmd: string[] = [];
+    let redirect = false;
     const flush = () => {
       if (cmd.length === 0) return;
+      // An argument another shell or interpreter will run is expanded there.
+      const line = cmd.join(" ");
+      if (RUNS_SHELL.test(line) || RUNS_CODE.test(line)) cmd = cmd.map(unmark);
+      // The word after `<` or `>` is a file, not a command.
+      if (redirect && looksLikePath(cmd[0]) && !hasGlob(cmd[0])) add(cmd[0], { scan: false });
+      const entered = redirect ? null : dirs.enter(cmd);
+      if (entered) {
+        for (const path of entered) out.push({ path, scan: false, write: false, cd: true });
+        cmd = [];
+        return;
+      }
       const name = cmd[0].split("/").pop() ?? "";
       const recursive =
         RECURSIVE_CMDS.has(name) ||
@@ -219,8 +310,12 @@ export function candidatePaths(
         if (w.startsWith("-") && !w.includes("/")) continue;
         // `--flag=/path` forms
         const val = w.includes("=") && w.startsWith("-") ? w.slice(w.indexOf("=") + 1) : w;
-        if (!looksLikePath(val)) continue;
-        if (hasGlob(val)) {
+        if (!looksLikePath(val)) {
+          // `cp -R <folder> …`: a bare name is a path too when the command takes whole folders.
+          if (recursive && !hasGlob(val)) add(val, { scan: false });
+        } else if (!hasGlob(val)) {
+          add(val, { scan: recursive });
+        } else {
           const segs = val.split("/");
           const fixed = segs.filter((_, i, a) => !a.slice(0, i + 1).some(hasGlob));
           // How many levels below its fixed root the glob reaches: a
@@ -228,20 +323,26 @@ export function candidatePaths(
           // levels down, and denying it blocked ordinary work in every repo.
           // `**` (zsh, bash globstar) or a recursive command reach all.
           const reach = recursive || segs.some((s) => s.includes("**")) ? Infinity : segs.length - fixed.length;
-          out.push({ path: norm(fixed.join("/") || (val.startsWith("/") ? "/" : ".")), scan: true, write: false, reach });
-        } else {
-          out.push({ path: norm(val), scan: recursive, write: false });
+          add(fixed.join("/") || (val.startsWith("/") ? "/" : "."), { scan: true, reach });
         }
       }
       // A recursive tool given no path scans the cwd.
       if (recursive && !cmd.slice(1).some((w) => !w.startsWith("-") && looksLikePath(w))) {
-        out.push({ path: norm(cwd), scan: true, write: false });
+        add(".", { scan: true });
       }
       cmd = [];
     };
-    for (const w of words) {
-      if ([";", "|", "&", "(", ")", "<", ">"].includes(w)) flush();
-      else cmd.push(w);
+    for (let i = 0; i < words.length; i++) {
+      const w = words[i];
+      if (![";", "|", "&", "(", ")", "<", ">"].includes(w)) {
+        cmd.push(w);
+        continue;
+      }
+      flush();
+      redirect = w === "<" || w === ">";
+      // The second `&` of `&&` was read with the first.
+      if (w === "&" && words[i + 1] === "&") i++;
+      else if (!redirect) dirs.after(w);
     }
     flush();
     return out;
@@ -253,6 +354,10 @@ export function candidatePaths(
   return out;
 }
 
+/** The directories a Bash command's `cd`s enter, for the adapter to look for. */
+export const cdTargets = (tool: string, input: Record<string, unknown>, cwd: string, home = ""): string[] =>
+  tool === "Bash" ? [...new Set(candidatePaths(tool, input, cwd, home).filter((c) => c.cd).map((c) => c.path))] : [];
+
 /**
  * The verdict. `null` = allow. Never throws on odd input; the adapter still
  * wraps it so a bug fails open.
@@ -263,10 +368,11 @@ export function checkSealedAccess(
   roots: SealRoots,
   cwd: string,
   home = "",
+  missing: ReadonlySet<string> = new Set(),
 ): { deny: string } | null {
   const noScan = roots.sealedNoScan ?? [];
   if (roots.sealed.length === 0 && roots.protectedWrite.length === 0 && noScan.length === 0) return null;
-  for (const c of candidatePaths(tool, input, cwd, home)) {
+  for (const c of candidatePaths(tool, input, cwd, home, missing)) {
     if (!c.path) continue;
     if (roots.sealed.some((r) => isUnder(c.path, r)) || noScan.some((r) => isUnder(c.path, r))) {
       return { deny: SEALED_DENY };

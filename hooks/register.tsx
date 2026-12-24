@@ -46,10 +46,10 @@ import type { Register, EngineInterface, ToolCallInput } from "claude-code";
 import type { CommonplaceBand, Commonplace, CommonplaceIndexStatus } from "../types/index.js";
 import { parseJsonl, stripFrontmatter, connectionBlock, renderConnection } from "./lib/seed.ts";
 import { runConnectionPass, type CompletionRequest } from "./lib/pipeline.ts";
-import { statusLine, type Status } from "./lib/status.ts";
+import { ago, statusLine, type Status } from "./lib/status.ts";
 import { buildVaultBlock, mergeBlocks } from "./lib/context.ts";
 import { checkBashCommand, checkScopeEscalation, checkRevisionStep, withOpenShards, ownCommand, unitEnv, chainedCommit, CHAINED_COMMIT_DENY, parseSealedNames, type SealedName } from "./lib/guard.ts";
-import { checkSealedAccess, candidatePaths, normalizePath } from "./lib/core/seal.ts";
+import { checkSealedAccess, candidatePaths, cdTargets, normalizePath } from "./lib/core/seal.ts";
 import { openFromStartCwd, type DomainMap } from "./lib/core/scope.ts";
 import {
   sealRootsFor,
@@ -105,7 +105,7 @@ import {
   primeBlock,
   type SegmentState,
 } from "./lib/core/prime.ts";
-import { resolveOpenRef, listableDomains, shardOfDomain, proposeFromPrompt, isPrivate as isPrivateDomain } from "./lib/core/scope.ts";
+import { privateGroups, type PrivateGroup, resolveOpenRef, listableDomains, shardOfDomain, proposeFromPrompt, isPrivate as isPrivateDomain } from "./lib/core/scope.ts";
 import { maskSealed } from "./lib/core/noun.ts";
 import { wikiRefs, linkWikiRefs, fileHref, citationFooter, citationCounts, type CitedNote } from "./lib/surfaces/wikilinks.ts";
 import { pastedUrls, sameUrl, triagePrompt, parseTriage, triageLine, addLater, formatLater, TRIAGE_NOTE_CHARS, type Triage, type LaterItem } from "./lib/surfaces/triage.ts";
@@ -1240,6 +1240,107 @@ const openQuarantine = async ($: EngineInterface, vp: string): Promise<boolean> 
   return placed;
 };
 
+/**
+ * The home pane (`/vault`, `/vault list`): what the active vault holds and the
+ * presses that act on it. Each press runs the same `/vault …` command a person
+ * would type, so the two can never disagree. Module memory: it names private
+ * domains, which only the person reads.
+ */
+const HOME_PANE = "commonplace-home";
+type Home = {
+  vault: GuardVault | null;
+  vaults: GuardVault[];
+  index: string;
+  domains: PrivateGroup[];
+  newNotes: number;
+  revision: string;
+  spend: string;
+};
+let homeView: Home | null = null;
+/** What the last press answered, or why it failed. */
+let homeReply = "";
+let homeLoads = 0;
+
+const loadHome = async ($: EngineInterface): Promise<void> => {
+  const load = ++homeLoads;
+  const { vaults } = await loadGuard($);
+  const vault = await pickVault($);
+  const next: Home = {
+    vault,
+    vaults: vaults.filter((v) => !v.isPrivate || v.path === vault?.path),
+    index: "",
+    domains: vault ? privateGroups(vault.domains, openOf(vault.path)) : [],
+    newNotes: 0,
+    revision: "",
+    spend: budgetLine(await budgetNow($), budgetSetting),
+  };
+  // A later load (a second press) owns the pane.
+  const show = () => {
+    if (load !== homeLoads) return;
+    homeView = { ...next };
+    bumpPanes($);
+  };
+  if (vault) {
+    const m = (await getIndex($, vault.path, vault.domains).catch(() => null))?.manifest;
+    next.index = m
+      ? `${m.shards.main.nodes} public notes · ${m.shards.main.edges} links · indexed ${ago(m.builtAt, Date.now())}`
+      : "Index: building in the background";
+    try {
+      const sealed = JSON.parse(String(await $.fs.read(`${vault.path}/.wiki/sealed/manifest.json`)));
+      next.newNotes = Number(sealed?.shards?.quarantine?.nodes ?? 0);
+    } catch {
+      /* nothing private indexed */
+    }
+  }
+  show();
+  // The revision CLI is a process spawn, so the rest is drawn without waiting for it.
+  if (vault && features.revision) {
+    const st = await revCli($, vault.path, ["status"]).catch(() => null);
+    if (st) {
+      const counts = Object.entries((st.counts ?? {}) as Record<string, number>).map(([k, n]) => `${n} ${k}`);
+      next.revision = `Revision: ${st.paused ? "paused" : String(st.mode)}${counts.length ? ` · ${counts.join(" · ")}` : ""}`;
+      show();
+    }
+  }
+};
+
+/** Redraw the home pane after something it shows changed elsewhere (a typed command, a finished build, `/clear`). */
+const refreshHome = ($: EngineInterface) => {
+  if (homeView) void loadHome($).catch(() => undefined);
+};
+
+const openHome = async ($: EngineInterface): Promise<boolean> => {
+  homeReply = "";
+  if (!(await openPane($, HOME_PANE, "⟡ vault", { rows: 20, columns: 60 }))) return false;
+  void loadHome($).catch((err) => {
+    homeReply = `Could not read the vault: ${String(err).slice(0, 160)}`;
+    bumpPanes($);
+  });
+  return true;
+};
+
+/** A press on the home pane: the typed command, its answer shown in the pane. */
+const homePress = async ($: EngineInterface, args: string): Promise<void> => {
+  try {
+    const out = await runVaultCommand($, args);
+    homeReply = out.text.split("\n")[0] ?? "";
+    // A command's context rides on its transcript row; a press has none, so it is appended.
+    for (const c of out.context ?? []) {
+      const block = `<commonplace-scope>${c}</commonplace-scope>`;
+      try {
+        await $.session.append({ message: { type: "user", content: [{ type: "text", text: block }] } });
+        witnessAdd($, "/vault pane", block);
+      } catch {
+        /* the scope changed all the same; only the model was not told */
+      }
+    }
+    await loadHome($);
+  } catch (err) {
+    homeReply = `That failed: ${String(err).slice(0, 160)}`;
+  }
+  bumpPanes($);
+};
+
 type DomainRegistry = { domains?: Record<string, Record<string, unknown>> };
 const NO_REGISTRY = "Could not read .wiki/domains.json.";
 const readRegistry = async ($: EngineInterface, vp: string): Promise<DomainRegistry | null> => {
@@ -1395,6 +1496,7 @@ const startBuild = ($: EngineInterface, vp: string, why: string) => {
       const ok = r.exitCode === 0;
       if (ok) swept.delete(vp);
       traceTo($, vp, "index:built", { ok });
+      if (ok) refreshHome($);
       // Only a rebuild the person asked for is announced. Sweep, sealed-change
       // and compaction builds fire in the background of any session holding
       // the index, where a toast is noise about work nobody requested.
@@ -1714,8 +1816,8 @@ const waitingLine = (st: Record<string, unknown>): string => {
 };
 
 const VAULT_HELP = [
-  "/vault                         active vault, index state, open private domains",
-  "/vault list                    registered vaults",
+  "/vault                         the vault pane: index, vaults, private domains, revision, spend",
+  "/vault list                    the same pane; as text, the registered vaults",
   "/vault use <id> [--default]    pin a vault for this project (--default: for every project)",
   "/vault open <domain>           include a private domain in this session (and its link group)",
   "/vault close [domain]          seal it again (all when omitted)",
@@ -1742,14 +1844,18 @@ const scopeMirror = async ($: EngineInterface, vp: string) => {
 /** Run one `/vault …` invocation. Returns the transcript text (+ hidden model context). */
 const runVaultCommand = async ($: EngineInterface, argsText: string): Promise<{ text: string; context?: string[] }> => {
   const [sub = "", ...rest] = argsText.trim().split(/\s+/).filter(Boolean);
+  // The pane, not the transcript: a command's text is read by the model too.
+  if ((sub === "" || sub === "list" || sub === "status") && (await openHome($))) {
+    return { text: "Vault pane open. /vault help lists the commands." };
+  }
   const vault = await pickVault($);
   if (sub === "help") return { text: VAULT_HELP };
   if (sub === "list") {
     const { vaults } = await loadGuard($);
     if (vaults.length === 0) return { text: "No vaults registered. Run `commonplace init --vault <path>`." };
+    const listed = vaults.filter((v) => !v.isPrivate || v.path === vault?.path);
     return {
-      text: vaults
-        .filter((v) => !v.isPrivate || v.path === vault?.path)
+      text: `${listed.length} registered vault${listed.length === 1 ? "" : "s"} (● active):\n` + listed
         .map((v) => `${v.path === vault?.path ? "●" : "○"} ${v.id ?? "?"}  ${v.path}${v.aliases?.length ? `  (aliases: ${v.aliases.join(", ")})` : ""}`)
         .join("\n"),
     };
@@ -1873,7 +1979,7 @@ const runVaultCommand = async ($: EngineInterface, argsText: string): Promise<{ 
   if (sub === "reindex") {
     buildStarted.delete(vp);
     startBuild($, vp, "command");
-    return { text: "Rebuilding the vault index in the background; a toast says when it is done." };
+    return { text: "Rebuilding the vault index in the background; a notice says when it is done." };
   }
   if (sub === "skills") {
     const [action, name] = rest;
@@ -2666,6 +2772,8 @@ export const register: Register = (on, options) => {
       sealedByClear = true;
       segment = freshSegment();
       resetSessionSurfaces();
+      homeReply = "";
+      refreshHome($);
     }
     return next(e);
   });
@@ -2717,14 +2825,23 @@ export const register: Register = (on, options) => {
           }
         }
         const home = homeDir || (cwd.match(/^\/(?:Users|home)\/[^/]+/)?.[0] ?? "");
-        const touched = candidatePaths(tool, input, cwd, home)
+        // A `cd` to a folder that is not there leaves the shell where it was.
+        const missing = new Set<string>();
+        for (const dir of cdTargets(tool, input, cwd, home)) {
+          try {
+            if ((await $.fs.stat(dir)).kind !== "dir") missing.add(dir);
+          } catch {
+            missing.add(dir);
+          }
+        }
+        const touched = candidatePaths(tool, input, cwd, home, missing)
           .map((c) => locate(vaults, c.path)?.vault.path ?? "")
           .find(Boolean);
 
         // 1. Sealing. Check the path as spelled and, for a single-path tool,
         // where it lands — a symlink into a sealed folder is still inside it.
         const roots = sealRootsFor(vaults, openOf);
-        let verdict = checkSealedAccess(tool, input, roots, cwd, home);
+        let verdict = checkSealedAccess(tool, input, roots, cwd, home, missing);
         const fileArg = ["file_path", "notebook_path", "path"].find((k) => typeof input[k] === "string");
         if (!verdict && fileArg && tool !== "Bash") {
           try {
@@ -3175,6 +3292,7 @@ export const register: Register = (on, options) => {
     try {
       const out = await runVaultCommand($, e.args ?? "");
       for (const c of out.context ?? []) witnessAdd($, "/vault command", c);
+      if (/^\s*(?:open|close|use|domain)\b/.test(e.args ?? "")) refreshHome($);
       return out;
     } catch (err) {
       return { text: `commonplace: /vault failed — ${String(err).slice(0, 200)}` };
@@ -3720,6 +3838,67 @@ export const register: Register = (on, options) => {
       /* drawn as the engine has it */
     }
     return next(e);
+  });
+
+  /** The home pane: the active vault, the others, private domains, and the way to every other pane. */
+  on("ui.render", { component: "Pane", requestId: HOME_PANE }, async ($, e, next) => {
+    await read($, paneRev);
+    const { Box, Text, Button } = $.ui.resolve(e);
+    const view = homeView;
+    if (!view) return <Text dimColor>{homeReply || "Reading the vault…"}</Text>;
+    if (!view.vault) return <Text>{"No vault configured. Run `commonplace init --vault <path>` in a terminal."}</Text>;
+    const active = view.vault;
+    const others = view.vaults.filter((v) => v.path !== active.path);
+    const nameOf = (v: GuardVault) => v.label || v.id || v.path.split("/").pop() || v.path;
+    const row = (name: string, detail: string, button: unknown) => (
+      <Box flexDirection="row" gap={2}>
+        <Box flexGrow={1} flexShrink={1}>
+          <Text wrap="truncate-end">
+            {name}
+            <Text dimColor>{detail}</Text>
+          </Text>
+        </Box>
+        <Box flexShrink={0}>{button as never}</Box>
+      </Box>
+    );
+    return (
+      <Box flexDirection="column" gap={1}>
+        <Box flexDirection="column">
+          {row(`● ${nameOf(active)}`, "  active", <Button key="cp-home-reindex" label="Reindex" onPress={() => homePress($, "reindex")} />)}
+          <Text dimColor wrap="truncate-middle">{active.path}</Text>
+          <Text>{view.index}</Text>
+          {view.revision ? <Text dimColor>{view.revision}</Text> : null}
+          <Text dimColor>{view.spend}</Text>
+        </Box>
+        {homeReply ? <Text color="cyan">{homeReply}</Text> : null}
+        <Box flexDirection="column">
+          <Text bold>Other vaults</Text>
+          {others.length === 0 ? <Text dimColor>{"None registered. Add one with `commonplace init --vault <path>`."}</Text> : null}
+          {others.map((v) =>
+            row(`○ ${nameOf(v)}`, `  ${v.path}`, v.id ? <Button key={`cp-home-use-${v.id}`} label="Use here" onPress={() => homePress($, `use ${v.id}`)} /> : <Text>{" "}</Text>),
+          )}
+        </Box>
+        {view.domains.length ? (
+          <Box flexDirection="column">
+            <Text bold>Private domains</Text>
+            <Text dimColor>Sealed from Claude until you open one for this session.</Text>
+            {view.domains.map((d) =>
+              row(
+                `${d.open ? "🔓" : "🔒"} ${d.ids.join(" + ")}`,
+                d.open ? "  open" : "",
+                <Button key={`cp-home-scope-${d.shard}`} label={d.open ? "Close" : "Open"} onPress={() => homePress($, `${d.open ? "close" : "open"} ${d.ids[0]}`)} />,
+              ),
+            )}
+          </Box>
+        ) : null}
+        <Box flexDirection="row" flexWrap="wrap" gap={1}>
+          {view.newNotes ? <Button key="cp-home-new" label={`New folders (${view.newNotes})`} variant="primary" onPress={() => openQuarantine($, active.path)} /> : null}
+          <Button key="cp-home-activity" label="Activity" onPress={() => openActivity($)} />
+          <Button key="cp-home-witness" label="What Claude was told" onPress={() => openPane($, WITNESS_PANE, "⟡ vault · witness")} />
+          <Button key="cp-home-explain" label="How it works" onPress={() => openExplain($, active.path)} />
+        </Box>
+      </Box>
+    );
   });
 
   /** The witness pane: every hidden addition this session, verbatim. */

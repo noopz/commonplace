@@ -9,7 +9,8 @@
  * A private domain is opened ("unsealed") by exactly two signals:
  *   1. the session STARTED inside the domain's folder (session-start cwd only;
  *      a later `cd` is the model's to make and unlocks nothing);
- *   2. the person ran `/vault open <id|alias>`.
+ *   2. the person ran `/vault open <id|alias>`, typed or by its button in the
+ *      vault pane (a press is always a person's).
  * A prompt that merely names a sealed domain only PROPOSES the command — a
  * pasted page or injected text must not unseal anything.
  *
@@ -199,4 +200,20 @@ export function listableDomains(domains: DomainMap, open: ReadonlySet<string>): 
   return Object.keys(domains)
     .filter((id) => isVisible(shardOfDomain(domains, id), open))
     .sort();
+}
+
+/** One row of the vault pane: the private domains that open and close together. */
+export type PrivateGroup = { shard: string; ids: string[]; open: boolean };
+
+/** Private domains grouped by shard, by name. For the person's eyes: it names sealed domains. */
+export function privateGroups(domains: DomainMap, open: ReadonlySet<string>): PrivateGroup[] {
+  const groups = new Map<string, string[]>();
+  for (const [id, d] of Object.entries(domains)) {
+    if (!isPrivate(d)) continue;
+    const shard = shardOfDomain(domains, id);
+    if (!UNOPENABLE.has(shard)) groups.set(shard, [...(groups.get(shard) ?? []), id]);
+  }
+  return [...groups]
+    .map(([shard, ids]) => ({ shard, ids: ids.sort(), open: isVisible(shard, open) }))
+    .sort((a, b) => a.ids[0].localeCompare(b.ids[0]));
 }

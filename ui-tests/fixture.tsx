@@ -55,13 +55,14 @@ function files(quarantined: Record<string, string> = {}): Map<string, string> {
  * `unbuilt` withholds the index until the module runs `commonplace index`,
  * which then waits on `buildDelay` (a mocked clock's `sleep`).
  * `skills` adds vault-relative SKILL.md files (served to the module's `find`).
+ * `dirs` are empty folders outside the vault.
  * `registryDown` fails `commonplace vaults` (a fresh install before npm
  * install finishes). `hold` names a vault-relative file whose read waits until the returned
  * `release` is called: how a test looks at the module mid-call.
  */
 export function serveVault(
   on: On,
-  opts: { hold?: string; registryDown?: boolean; unbuilt?: boolean; buildDelay?: () => Promise<void>; skills?: Record<string, string>; quarantined?: Record<string, string>; revise?: (sub: string) => unknown } = {},
+  opts: { hold?: string; registryDown?: boolean; unbuilt?: boolean; buildDelay?: () => Promise<void>; skills?: Record<string, string>; quarantined?: Record<string, string>; dirs?: string[]; revise?: (sub: string) => unknown } = {},
 ): { release: () => void; builds: () => number; file: (path: string) => string | undefined } {
   const fs = files(opts.quarantined);
   // `unbuilt`: the graph is not there until the module runs `commonplace index`.
@@ -113,7 +114,7 @@ export function serveVault(
     return { value: text };
   });
   on("fs.stat", async (_$, e) => {
-    if (e.path === VAULT || [...fs.keys()].some((k) => k.startsWith(`${e.path}/`))) return { value: { kind: "dir" as const, size: 0, mtimeMs: 1, isLink: false } };
+    if (e.path === VAULT || opts.dirs?.includes(e.path) || [...fs.keys()].some((k) => k.startsWith(`${e.path}/`))) return { value: { kind: "dir" as const, size: 0, mtimeMs: 1, isLink: false } };
     const text = fs.get(e.path);
     if (text === undefined) throw new Error(`ENOENT: ${e.path}`);
     return { value: { kind: "file" as const, size: text.length, mtimeMs: 1, isLink: false } };
